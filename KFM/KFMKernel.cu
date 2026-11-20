@@ -521,6 +521,19 @@ class KFMSwitch : public KFMFilterBase {
             static_assert(false, "Invalid AVISYNTH_MODE");
 #endif
             }
+            // 通常モードでも局所的な間引きに必要な情報を付ける。
+            if (mode == NORMAL) {
+                const auto localDuration = GetFrameDuration(n60, info, env);
+                env->MakePropertyWritable(&dst.frame);
+#if AVISYNTH_MODE == AVISYNTH_NEO
+                dst.SetProperty("KFM_FrameType", info.baseType);
+                dst.SetProperty("KFM_Duration", localDuration.duration);
+#elif AVISYNTH_MODE == AVISYNTH_PLUS
+                auto props = env->getFramePropsRW(dst.frame);
+                env->propSetInt(props, "KFM_FrameType", info.baseType, AVSPropAppendMode::PROPAPPENDMODE_REPLACE);
+                env->propSetInt(props, "KFM_Duration", localDuration.duration, AVSPropAppendMode::PROPAPPENDMODE_REPLACE);
+#endif
+            }
         } else {
         dst = env->NewVideoFrame(srcvi);
     }
