@@ -3,7 +3,9 @@
 #include <avisynth.h>
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
+#include <type_traits>
 
 #include "CommonFunctions.h"
 #include "KFM.h"
@@ -12,6 +14,9 @@
 #include "VectorFunctions.cuh"
 #include "ReduceKernel.cuh"
 #include "KFMFilterBase.cuh"
+#include "MergeStaticAVX2.h"
+
+
 
 
 template <typename vpixel_t>
@@ -111,6 +116,15 @@ class KTemporalDiff : public KFMFilterBase {
                 srcV[0], srcV[1], srcV[2], srcV[3], srcV[4], width4UV, heightUV, pitchUV);
             DEBUG_SYNC;
         } else {
+#if ENABLE_X86_SIMD
+            // dispatch (uchar4 only)
+            if (std::is_same<vpixel_t, uchar4>::value && IsAVX2Available()) {
+                cpu_compare_frames_avx2((uint8_t*)dstY, (const uint8_t*)srcY[0], (const uint8_t*)srcY[1], (const uint8_t*)srcY[2], (const uint8_t*)srcY[3], (const uint8_t*)srcY[4], width4, vi.height, pitchY);
+                cpu_compare_frames_avx2((uint8_t*)dstU, (const uint8_t*)srcU[0], (const uint8_t*)srcU[1], (const uint8_t*)srcU[2], (const uint8_t*)srcU[3], (const uint8_t*)srcU[4], width4UV, heightUV, pitchUV);
+                cpu_compare_frames_avx2((uint8_t*)dstV, (const uint8_t*)srcV[0], (const uint8_t*)srcV[1], (const uint8_t*)srcV[2], (const uint8_t*)srcV[3], (const uint8_t*)srcV[4], width4UV, heightUV, pitchUV);
+                return;
+            }
+#endif
             cpu_compare_frames(dstY, srcY[0], srcY[1], srcY[2], srcY[3], srcY[4], width4, vi.height, pitchY);
             cpu_compare_frames(dstU, srcU[0], srcU[1], srcU[2], srcU[3], srcU[4], width4UV, heightUV, pitchUV);
             cpu_compare_frames(dstV, srcV[0], srcV[1], srcV[2], srcV[3], srcV[4], width4UV, heightUV, pitchUV);
@@ -278,6 +292,15 @@ class KAnalyzeStatic : public KFMFilterBase {
                 srcV[0], srcV[1], srcV[2], width4UV, heightUV, pitchUV);
             DEBUG_SYNC;
         } else {
+#if ENABLE_X86_SIMD
+            // dispatch (uchar4 only)
+            if (std::is_same<vpixel_t, uchar4>::value && IsAVX2Available()) {
+                cpu_min_frames_avx2((uint8_t*)dstY, (const uint8_t*)srcY[0], (const uint8_t*)srcY[1], (const uint8_t*)srcY[2], width4, vi.height, pitchY);
+                cpu_min_frames_avx2((uint8_t*)dstU, (const uint8_t*)srcU[0], (const uint8_t*)srcU[1], (const uint8_t*)srcU[2], width4UV, heightUV, pitchUV);
+                cpu_min_frames_avx2((uint8_t*)dstV, (const uint8_t*)srcV[0], (const uint8_t*)srcV[1], (const uint8_t*)srcV[2], width4UV, heightUV, pitchUV);
+                return;
+            }
+#endif
             cpu_min_frames(dstY, srcY[0], srcY[1], srcY[2], width4, vi.height, pitchY);
             cpu_min_frames(dstU, srcU[0], srcU[1], srcU[2], width4UV, heightUV, pitchUV);
             cpu_min_frames(dstV, srcV[0], srcV[1], srcV[2], width4UV, heightUV, pitchUV);
@@ -306,6 +329,13 @@ class KAnalyzeStatic : public KFMFilterBase {
                 dstp, diffp, width4, vi.height, pitch, invcombe, invdiff);
             DEBUG_SYNC;
         } else {
+#if ENABLE_X86_SIMD
+            // dispatch (uchar4 only)
+            if (std::is_same<vpixel_t, uchar4>::value && IsAVX2Available()) {
+                cpu_and_coefs_avx2((uint8_t*)dstp, (const uint8_t*)diffp, width4, vi.height, pitch, invcombe, invdiff);
+                return;
+            }
+#endif
             cpu_and_coefs(dstp, diffp, width4, vi.height, pitch, invcombe, invdiff);
         }
     }
@@ -472,6 +502,15 @@ class KMergeStatic : public KFMFilterBase {
                 dstV, src60V, src30V, pitchUV, flagV, width4UV, heightUV);
             DEBUG_SYNC;
         } else {
+#if ENABLE_X86_SIMD
+            // dispatch (uchar4 only)
+            if (std::is_same<vpixel_t, uchar4>::value && IsAVX2Available()) {
+                cpu_merge_static_avx2((uint8_t*)dstY, (const uint8_t*)src60Y, (const uint8_t*)src30Y, pitchY, (const uint8_t*)flagY, width4, vi.height);
+                cpu_merge_static_avx2((uint8_t*)dstU, (const uint8_t*)src60U, (const uint8_t*)src30U, pitchUV, (const uint8_t*)flagU, width4UV, heightUV);
+                cpu_merge_static_avx2((uint8_t*)dstV, (const uint8_t*)src60V, (const uint8_t*)src30V, pitchUV, (const uint8_t*)flagV, width4UV, heightUV);
+                return;
+            }
+#endif
             cpu_merge_static(dstY, src60Y, src30Y, pitchY, flagY, width4, vi.height);
             cpu_merge_static(dstU, src60U, src30U, pitchUV, flagU, width4UV, heightUV);
             cpu_merge_static(dstV, src60V, src30V, pitchUV, flagV, width4UV, heightUV);

@@ -186,7 +186,21 @@ void convert_uint16_to_uint16_c_avx2(const BYTE *srcp, BYTE *dstp, int src_rowsi
 
     for(int y=0; y<src_height; y++)
     {
-        for (int x = 0; x < src_width; x++)
+        // SIMD shift (16 u16/iter, 8-px tail, scalar rest). u16 semantics
+        // preserved: expand wraps identically (source assumed valid range),
+        // reduce is a logical shift.
+        int x = 0;
+        for (; x + 16 <= src_width; x += 16) {
+            __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(srcp0 + x));
+            __m256i r = expandrange ? _mm256_slli_epi16(v, shiftbits) : _mm256_srli_epi16(v, shiftbits);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(dstp0 + x), r);
+        }
+        for (; x + 8 <= src_width; x += 8) {
+            __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(srcp0 + x));
+            __m128i r = expandrange ? _mm_slli_epi16(v, shiftbits) : _mm_srli_epi16(v, shiftbits);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dstp0 + x), r);
+        }
+        for (; x < src_width; x++)
         {
             if(expandrange)
                 dstp0[x] = srcp0[x] << shiftbits;  // expand range. No clamp before, source is assumed to have valid range

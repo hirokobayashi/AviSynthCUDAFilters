@@ -19,7 +19,13 @@ kfm_headers = [
 ]
 
 # AVX用のソースファイル
-avx2_sources = ['DeblockAVX.cpp']
+avx2_sources = [
+  'DeblockAVX.cpp',
+  'CombingAnalyzeAVX2.cpp',
+  'DecombeUCFAVX2.cpp',
+  'KFMFilterBaseAVX2.cpp',
+  'MergeStaticAVX2.cpp',
+]
 
 # AVXファイルはx86でのみビルドする
 kfm_link_with = []

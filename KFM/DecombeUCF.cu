@@ -8,6 +8,7 @@
 #endif
 
 #include <algorithm>
+#include <type_traits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "VectorFunctions.cuh"
 #include "ReduceKernel.cuh"
 #include "KFMFilterBase.cuh"
+#include "DecombeUCFAVX2.h"
 
 static int scaleParam(float thresh, int pixelBits) {
     return (int)(thresh * (1 << (pixelBits - 8)) + 0.5f);
@@ -529,6 +531,7 @@ __host__ __device__ int dev_limitter(int x, int nmin, int range) {
             : ((((128 + nmin) < x) & (x < (129 + range))) ? 255 : 199));
 }
 
+
 void cpu_noise_clip(uchar4* dst, const uchar4* src, const uchar4* noise,
     int width, int height, int pitch, int nmin, int range) {
     for (int y = 0; y < height; ++y) {
@@ -606,6 +609,15 @@ class KNoiseClip : public KFMFilterBase {
             kl_noise_clip<<<blocksUV, threads, 0, stream>>>(dstV, srcV, noiseV, widthUV, heightUV, pitchUV, nmin_uv, range_uv);
             DEBUG_SYNC;
         } else {
+#if ENABLE_X86_SIMD
+            // AVX2 kernel dispatch (GetFrameT is u8-only)
+            if (IsAVX2Available()) {
+                cpu_noise_clip_avx2((uint8_t*)dstY, (const uint8_t*)srcY, (const uint8_t*)noiseY, width, height, pitchY, nmin_y, range_y);
+                cpu_noise_clip_avx2((uint8_t*)dstU, (const uint8_t*)srcU, (const uint8_t*)noiseU, widthUV, heightUV, pitchUV, nmin_uv, range_uv);
+                cpu_noise_clip_avx2((uint8_t*)dstV, (const uint8_t*)srcV, (const uint8_t*)noiseV, widthUV, heightUV, pitchUV, nmin_uv, range_uv);
+                return dst.frame;
+            }
+#endif
             cpu_noise_clip(dstY, srcY, noiseY, width, height, pitchY, nmin_y, range_y);
             cpu_noise_clip(dstU, srcU, noiseU, widthUV, heightUV, pitchUV, nmin_uv, range_uv);
             cpu_noise_clip(dstV, srcV, noiseV, widthUV, heightUV, pitchUV, nmin_uv, range_uv);
@@ -677,6 +689,10 @@ __host__ __device__ int dev_horizontal_sum(int4 s) {
     return s.x + s.y + s.z + s.w;
 }
 
+// ---- AVX2 cpu_analyze_noise (uchar4 only, SAD-based, u64 qword lanes) ----
+// sad(v, 0x80) = sum |v-128| per 8 bytes. 32B main loop (4 qword lanes/iter),
+// 8B tail uses the low sad lane only (upper lane would compare zeros vs 0x80).
+
 void cpu_analyze_noise(uint64_t* result,
     const uchar4* src0, const uchar4* src1, const uchar4* src2,
     int width, int height, int pitch) {
@@ -730,10 +746,18 @@ __global__ void kl_analyze_noise(
     }
 }
 
+
 template <typename vpixel_t>
 void cpu_analyze_diff(
     uint64_t* result, const vpixel_t* f0, const vpixel_t* f1,
     int width, int height, int pitch) {
+#if ENABLE_X86_SIMD
+    // AVX2 kernel dispatch (uchar4 only)
+    if (std::is_same<vpixel_t, uchar4>::value && IsAVX2Available()) {
+        cpu_analyze_diff_avx2(result, (const uint8_t*)f0, (const uint8_t*)f1, width, height, pitch);
+        return;
+    }
+#endif
     uint64_t sum0 = 0, sum1 = 0;
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
@@ -920,6 +944,15 @@ class KAnalyzeNoise : public KFMFilterBase {
             kl_analyze_noise<<<blocksUV, threads, 0, stream>>>((unsigned long long *)resultUV, src0V, src1V, src2V, widthUV, heightUV, pitchUV);
             DEBUG_SYNC;
         } else {
+#if ENABLE_X86_SIMD
+            // AVX2 kernel dispatch (AnalyzeNoise is u8-only)
+            if (IsAVX2Available()) {
+                cpu_analyze_noise_avx2(resultY, (const uint8_t*)src0Y, (const uint8_t*)src1Y, (const uint8_t*)src2Y, width, height, pitchY);
+                cpu_analyze_noise_avx2(resultUV, (const uint8_t*)src0U, (const uint8_t*)src1U, (const uint8_t*)src2U, widthUV, heightUV, pitchUV);
+                cpu_analyze_noise_avx2(resultUV, (const uint8_t*)src0V, (const uint8_t*)src1V, (const uint8_t*)src2V, widthUV, heightUV, pitchUV);
+                return;
+            }
+#endif
             cpu_analyze_noise(resultY, src0Y, src1Y, src2Y, width, height, pitchY);
             cpu_analyze_noise(resultUV, src0U, src1U, src2U, widthUV, heightUV, pitchUV);
             cpu_analyze_noise(resultUV, src0V, src1V, src2V, widthUV, heightUV, pitchUV);

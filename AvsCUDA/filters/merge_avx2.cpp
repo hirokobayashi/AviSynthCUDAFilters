@@ -178,6 +178,18 @@ void weighted_merge_planar_uint16_avx2(BYTE *p1, const BYTE *p2, int p1_pitch, i
   int wMod32 = (rowsize / 32) * 32;
   int wMod16 = (rowsize / 16) * 16;
 
+  // the 16B NT (_mm_stream_si128) stores of one row can share a 64B cache
+  // line with that row's scalar RMW tail. The tail's line-fill must not fetch
+  // the line while its NT-stored bytes are still pending in WC buffers, so
+  // fence between the NT loop and the tail whenever both run in the row.
+  // Line sharing depends on the ABSOLUTE row address (row base + wMod16), and
+  // pitch is not guaranteed to be a multiple of 64, so the fence is not gated
+  // on a row-offset line-share test. The 32B loop uses
+  // regular aligned stores, so only the 16B loop is NT. The end-of-function
+  // sfence below stays for cross-thread handoff visibility.
+  const bool nt_tail_hazard = (rowsize & 16) != 0   // NT 16B loop actually runs
+      && (rowsize & 15) != 0;                       // scalar tail non-empty
+
   for (int y = 0; y < height; y++) {
     for (int x = 0; x < wMod32; x += 32) {
       __m256i px1, px2;
@@ -240,6 +252,8 @@ void weighted_merge_planar_uint16_avx2(BYTE *p1, const BYTE *p2, int p1_pitch, i
       _mm_stream_si128(reinterpret_cast<__m128i*>(p1 + x), result);
     }
 
+    if (nt_tail_hazard) _mm_sfence();   // order NT stores vs the RMW tail
+
     for (size_t x = wMod16 / sizeof(uint16_t); x < rowsize / sizeof(uint16_t); x++) {
       reinterpret_cast<uint16_t *>(p1)[x] = (reinterpret_cast<uint16_t *>(p1)[x] * invweight_i + reinterpret_cast<const uint16_t *>(p2)[x] * weight_i + 16384) >> 15;
     }
@@ -247,6 +261,7 @@ void weighted_merge_planar_uint16_avx2(BYTE *p1, const BYTE *p2, int p1_pitch, i
     p1 += p1_pitch;
     p2 += p2_pitch;
   }
+  _mm_sfence();  // NT stores globally visible before other threads read the frame
   _mm256_zeroupper();
 }
 

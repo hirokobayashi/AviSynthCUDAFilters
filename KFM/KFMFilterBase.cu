@@ -2,11 +2,13 @@
 #include <avisynth.h>
 
 #include <algorithm>
+#include <type_traits>
 #include "CommonFunctions.h"
 #include "KFM.h"
 #include "Copy.h"
 #include "VectorFunctions.cuh"
 #include "KFMFilterBase.cuh"
+#include "KFMFilterBaseAVX2.h"
 
 
 KFMCudaEventPlanes::KFMCudaEventPlanes() : start(nullptr), endU(nullptr), endV(nullptr), streamMain(nullptr), streamU(nullptr), streamV(nullptr) {}
@@ -259,6 +261,7 @@ template __global__ void kl_copy_2plane<uint8_t>(uint8_t* dst0, uint8_t* dst1, c
 template __global__ void kl_copy_2plane<uint16_t>(uint16_t* dst0, uint16_t* dst1, const uint16_t* __restrict__ src0, const uint16_t* __restrict__ src1, int width, int height, int pitch);
 template __global__ void kl_copy_2plane<uchar4>(uchar4* dst0, uchar4* dst1, const uchar4* __restrict__ src0, const uchar4* __restrict__ src1, int width, int height, int pitch);
 template __global__ void kl_copy_2plane<ushort4>(ushort4* dst0, ushort4* dst1, const ushort4* __restrict__ src0, const ushort4* __restrict__ src1, int width, int height, int pitch);
+
 
 template <typename pixel_t>
 void cpu_average(pixel_t* dst, const pixel_t* __restrict__ src0, const pixel_t* __restrict__ src1, int width, int height, int pitch) {
@@ -664,6 +667,7 @@ __global__ void kl_extend_coef2(vpixel_t* dst, const vpixel_t* __restrict__ src,
     }
 }
 
+
 template <typename vpixel_t>
 void cpu_calc_combe(vpixel_t* dst, const vpixel_t* src, int width, int height, int pitch) {
     for (int y = 0; y < height; ++y) {
@@ -921,6 +925,13 @@ void KFMFilterBase::MergeUVCoefs(Frame& flag, PNeoEnv env) {
             fU, fV, vi.width, vi.height, pitchY, pitchUV, logUVx, logUVy);
         DEBUG_SYNC;
     } else {
+#if ENABLE_X86_SIMD
+        // dispatch (u8 + logUV=1 only)
+        if (std::is_same<pixel_t, unsigned char>::value && logUVx == 1 && logUVy == 1 && IsAVX2Available()) {
+            cpu_merge_uvcoefs_avx2((uint8_t*)fY, (const uint8_t*)fU, (const uint8_t*)fV, vi.width, vi.height, pitchY, pitchUV);
+            return;
+        }
+#endif
         cpu_merge_uvcoefs(fY,
             fU, fV, vi.width, vi.height, pitchY, pitchUV, logUVx, logUVy);
     }
@@ -947,6 +958,13 @@ void KFMFilterBase::ApplyUVCoefs(Frame& flag, PNeoEnv env) {
             fU, fV, widthUV, heightUV, pitchY, pitchUV);
         DEBUG_SYNC;
     } else {
+#if ENABLE_X86_SIMD
+        // dispatch (u8 only)
+        if (std::is_same<pixel_t, unsigned char>::value && IsAVX2Available()) {
+            cpu_apply_uvcoefs_420_avx2((const uint8_t*)fY, (uint8_t*)fU, (uint8_t*)fV, widthUV, heightUV, pitchY, pitchUV);
+            return;
+        }
+#endif
         cpu_apply_uvcoefs_420(fY, fU, fV, widthUV, heightUV, pitchY, pitchUV);
     }
 }
@@ -984,6 +1002,14 @@ void KFMFilterBase::ExtendCoefs(Frame& src, Frame& dst, PNeoEnv env) {
             DEBUG_SYNC;
         }
     } else {
+#if ENABLE_X86_SIMD
+        // dispatch (uchar4 only); cpu_copy_border runs in both paths
+        if (std::is_same<vpixel_t, uchar4>::value && IsAVX2Available()) {
+            cpu_extend_coef_avx2((uint8_t*)(dstY + pitchY), (const uint8_t*)(srcY + pitchY), width4, vi.height - 2, pitchY);
+            cpu_copy_border(dstY, srcY, width4, vi.height, pitchY, 1);
+            return;
+        }
+#endif
         cpu_extend_coef(dstY + pitchY, srcY + pitchY, width4, vi.height - 2, pitchY);
         cpu_copy_border(dstY, srcY, width4, vi.height, pitchY, 1);
     }
@@ -1022,6 +1048,15 @@ void KFMFilterBase::CompareFields(Frame& src, Frame& flag, PNeoEnv env) {
         kl_calc_combe<<<blocksUV, threads, 0, stream>>>(dstV, srcV, width4UV, heightUV, pitchUV);
         DEBUG_SYNC;
     } else {
+#if ENABLE_X86_SIMD
+        // AVX2 kernel dispatch (uchar4 only)
+        if (std::is_same<vpixel_t, uchar4>::value && IsAVX2Available()) {
+            cpu_calc_combe_avx2((uint8_t*)dstY, (const uint8_t*)srcY, width4, vi.height, pitchY);
+            cpu_calc_combe_avx2((uint8_t*)dstU, (const uint8_t*)srcU, width4UV, heightUV, pitchUV);
+            cpu_calc_combe_avx2((uint8_t*)dstV, (const uint8_t*)srcV, width4UV, heightUV, pitchUV);
+            return;
+        }
+#endif
         cpu_calc_combe(dstY, srcY, width4, vi.height, pitchY);
         cpu_calc_combe(dstU, srcU, width4UV, heightUV, pitchUV);
         cpu_calc_combe(dstV, srcV, width4UV, heightUV, pitchUV);

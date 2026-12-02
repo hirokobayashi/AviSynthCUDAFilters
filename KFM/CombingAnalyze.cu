@@ -3,6 +3,8 @@
 #include <avisynth.h>
 
 #include <algorithm>
+#include <cstring>
+#include <type_traits>
 
 #include "CommonFunctions.h"
 #include "KFM.h"
@@ -12,6 +14,8 @@
 #include "ReduceKernel.cuh"
 #include "KFMFilterBase.cuh"
 #include "Copy.h"
+#include "CombingAnalyzeAVX2.h"
+#include "KFMFilterBaseAVX2.h"
 
 __global__ void kl_init_fmcount(FMCount* dst) {
     int tx = threadIdx.x;
@@ -49,10 +53,21 @@ __host__ __device__ int calc_diff(
     return absdiff(L00, L10) + absdiff(L01, L11) + absdiff(L02, L12) + absdiff(L03, L13);
 }
 
+
+
 template<typename pixel_t, bool parity>
 void cpu_analyze_frame(uchar2* __restrict__ flag, int fpitch,
     const pixel_t* __restrict__ f0, const pixel_t* __restrict__ f1,
     int pitch, int nBlkX, int nBlkY, int shift) {
+#if ENABLE_X86_SIMD
+    if (std::is_same<pixel_t, unsigned char>::value && IsAVX2Available()) {
+        if (parity) cpu_analyze_frame_avx2<true>((uint8_t*)flag, fpitch, (const uint8_t*)f0, (const uint8_t*)f1,
+            pitch, nBlkX, nBlkY, shift);
+        else        cpu_analyze_frame_avx2<false>((uint8_t*)flag, fpitch, (const uint8_t*)f0, (const uint8_t*)f1,
+            pitch, nBlkX, nBlkY, shift);
+        return;
+    }
+#endif
     for (int by = 0; by < nBlkY - 1; ++by) {
         for (int bx = 0; bx < nBlkX - 1; ++bx) {
             int sum[4] = { 0 };
@@ -361,6 +376,7 @@ __global__ void kl_clean_super(uchar2* __restrict__ dst0, uchar2* __restrict__ d
     }
 }
 
+
 void cpu_clean_super(uchar2* __restrict__ dst,
     const uchar2* __restrict__ prev, const uchar2* __restrict__ cur,
     int width, int height, int pitch, int thresh) {
@@ -417,6 +433,15 @@ class KCleanSuper : public KFMFilterBase {
             //  dstV, prevV, curV, widthUV, heightUV, pitchUV, thC);
             //DEBUG_SYNC;
         } else {
+#if ENABLE_X86_SIMD
+            // AVX2 kernel dispatch
+            if (IsAVX2Available()) {
+                cpu_clean_super_avx2((uint8_t*)dstY, (const uint8_t*)prevY, (const uint8_t*)curY, width, height, pitchY, thY);
+                cpu_clean_super_avx2((uint8_t*)dstU, (const uint8_t*)prevU, (const uint8_t*)curU, widthUV, heightUV, pitchUV, thC);
+                cpu_clean_super_avx2((uint8_t*)dstV, (const uint8_t*)prevV, (const uint8_t*)curV, widthUV, heightUV, pitchUV, thC);
+                return;
+            }
+#endif
             cpu_clean_super(
                 dstY, prevY, curY, width, height, pitchY, thY);
             cpu_clean_super(
@@ -892,9 +917,19 @@ class KTelecine : public KFMFilterBase {
                 kl_average<<<blocksUV, threads, 0, stream>>>(dstV, src0V, src1V, width4UV, heightUV / 2, pitchUV * 2);
                 DEBUG_SYNC;
             } else {
+#if ENABLE_X86_SIMD
+                // AVX2 kernel dispatch (uchar4 only)
+                if (std::is_same<vpixel_t, uchar4>::value && IsAVX2Available()) {
+                    cpu_average_avx2((uint8_t*)dstY, (const uint8_t*)src0Y, (const uint8_t*)src1Y, width4, vi.height / 2, pitchY * 2);
+                    cpu_average_avx2((uint8_t*)dstU, (const uint8_t*)src0U, (const uint8_t*)src1U, width4UV, heightUV / 2, pitchUV * 2);
+                    cpu_average_avx2((uint8_t*)dstV, (const uint8_t*)src0V, (const uint8_t*)src1V, width4UV, heightUV / 2, pitchUV * 2);
+                } else
+#endif
+                {
                 cpu_average(dstY, src0Y, src1Y, width4, vi.height / 2, pitchY * 2);
                 cpu_average(dstU, src0U, src1U, width4UV, heightUV / 2, pitchUV * 2);
                 cpu_average(dstV, src0V, src1V, width4UV, heightUV / 2, pitchUV * 2);
+                }
             }
         }
 
@@ -1769,6 +1804,7 @@ __device__ __host__ int BinomialMerge(int a, int b, int c) {
     return (a + 2 * b + c + 2) >> 2;
 }
 
+
 template <typename pixel_t>
 void cpu_remove_combe2(pixel_t* __restrict__ dst,
     const pixel_t* __restrict__ src, int width, int height, int pitch,
@@ -1847,6 +1883,15 @@ class KRemoveCombe : public KFMFilterBase {
             kl_remove_combe2<<<blocksUV, threads, 0, stream>>>(dstV, srcV, widthUV, heightUV, pitchUV, combeV, fpitchUV, thC);
             DEBUG_SYNC;
         } else {
+#if ENABLE_X86_SIMD
+            // AVX2 kernel dispatch (uint8_t only)
+            if (std::is_same<pixel_t, uint8_t>::value && IsAVX2Available()) {
+                cpu_remove_combe2_avx2((uint8_t*)dstY, (const uint8_t*)srcY, width, height, pitchY, (const uint8_t*)combeY, fpitchY, thY);
+                cpu_remove_combe2_avx2((uint8_t*)dstU, (const uint8_t*)srcU, widthUV, heightUV, pitchUV, (const uint8_t*)combeU, fpitchUV, thC);
+                cpu_remove_combe2_avx2((uint8_t*)dstV, (const uint8_t*)srcV, widthUV, heightUV, pitchUV, (const uint8_t*)combeV, fpitchUV, thC);
+                return;
+            }
+#endif
             cpu_remove_combe2(dstY, srcY, width, height, pitchY, combeY, fpitchY, thY);
             cpu_remove_combe2(dstU, srcU, widthUV, heightUV, pitchUV, combeU, fpitchUV, thC);
             cpu_remove_combe2(dstV, srcV, widthUV, heightUV, pitchUV, combeV, fpitchUV, thC);
